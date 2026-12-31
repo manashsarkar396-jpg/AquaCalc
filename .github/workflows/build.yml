@@ -1,0 +1,360 @@
+name: Build AquaCalc APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/aquacalc/app
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'AquaCalc'
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+            namespace 'com.aquacalc.app'
+            compileSdk 34
+            defaultConfig { applicationId 'com.aquacalc.app'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="AquaCalc" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/aquacalc/app/Calc.java <<'EOF'
+          package com.aquacalc.app;
+
+          class Calc {
+            private final String s; private int i; private final boolean deg;
+            private Calc(String s, boolean deg) { this.s = s; this.deg = deg; }
+
+            static double eval(String s, boolean deg) {
+              Calc c = new Calc(s, deg);
+              double v = c.expr();
+              if (c.i < s.length() || Double.isNaN(v) || Double.isInfinite(v)) throw new ArithmeticException();
+              return v;
+            }
+            private boolean eat(String t) { if (s.startsWith(t, i)) { i += t.length(); return true; } return false; }
+            private double expr() {
+              double v = term();
+              while (true) {
+                if (eat("+")) v += term(); else if (eat("−") || eat("-")) v -= term(); else return v;
+              }
+            }
+            private double term() {
+              double v = unary();
+              while (i < s.length()) {
+                char n = s.charAt(i);
+                boolean digit = Character.isDigit(n) && i > 0 && !Character.isDigit(s.charAt(i - 1)) && s.charAt(i - 1) != '.';
+                if (eat("×")) v *= unary();
+                else if (eat("÷")) v /= unary();
+                else if (digit || n == '(' || n == '√' || Character.isLetter(n)) v *= unary();
+                else break;
+              }
+              return v;
+            }
+            private double unary() {
+              if (eat("−") || eat("-")) return -unary();
+              double v = primary();
+              while (true) {
+                if (eat("!")) v = fact(v); else if (eat("%")) v /= 100; else if (eat("²")) v *= v; else break;
+              }
+              return eat("^") ? Math.pow(v, unary()) : v;
+            }
+            private double group() { double v = expr(); eat(")"); return v; }
+            private double primary() {
+              if (eat("(")) return group();
+              if (eat("π")) return Math.PI;
+              if (eat("e")) return Math.E;
+              if (eat("√(")) return Math.sqrt(group());
+              if (eat("ln(")) return Math.log(group());
+              if (eat("log(")) return Math.log10(group());
+              String[] f = {"sin⁻¹(", "cos⁻¹(", "tan⁻¹(", "sin(", "cos(", "tan("};
+              for (int k = 0; k < f.length; k++) if (eat(f[k])) {
+                double x = group();
+                if (k < 3) {
+                  double r = k == 0 ? Math.asin(x) : k == 1 ? Math.acos(x) : Math.atan(x);
+                  return deg ? Math.toDegrees(r) : r;
+                }
+                double a = deg ? Math.toRadians(x) : x;
+                if (k == 5 && Math.abs(Math.cos(a)) < 1e-12) throw new ArithmeticException();
+                double r = k == 3 ? Math.sin(a) : k == 4 ? Math.cos(a) : Math.tan(a);
+                return Math.abs(r) < 1e-12 ? 0 : r;
+              }
+              int a = i;
+              while (i < s.length() && (Character.isDigit(s.charAt(i)) || s.charAt(i) == '.')) i++;
+              if (i > a && eat("E")) {
+                if (!eat("+") && !eat("-")) eat("−");
+                while (i < s.length() && Character.isDigit(s.charAt(i))) i++;
+              }
+              return Double.parseDouble(s.substring(a, i).replace('−', '-'));
+            }
+            private static double fact(double n) {
+              if (n < 0 || n > 170 || n != Math.floor(n)) throw new ArithmeticException();
+              double r = 1;
+              for (int k = 2; k <= n; k++) r *= k;
+              return r;
+            }
+          }
+          EOF
+          cat > app/src/main/java/com/aquacalc/app/MainActivity.java <<'EOF'
+          package com.aquacalc.app;
+
+          import android.app.Activity;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Bundle;
+          import android.view.*;
+          import android.view.animation.OvershootInterpolator;
+          import android.widget.*;
+          import java.math.*;
+          import java.util.ArrayList;
+
+          public class MainActivity extends Activity {
+            private final ArrayList<String> tokens = new ArrayList<>();
+            private final ArrayList<TextView> keys = new ArrayList<>();
+            private TextView mode, input, result;
+            private WaterDrop drop;
+            private boolean deg = true, second = false, done = false;
+            private float d;
+
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              d = getResources().getDisplayMetrics().density;
+              getWindow().setStatusBarColor(Color.BLACK);
+              getWindow().setNavigationBarColor(Color.BLACK);
+              LinearLayout root = new LinearLayout(this);
+              root.setOrientation(LinearLayout.VERTICAL);
+              root.setBackgroundColor(Color.BLACK);
+              int p = (int) (10 * d);
+              root.setPadding(p, p, p, p);
+              mode = text("Deg", 16, 0xFFFF9F0A, Gravity.LEFT);
+              mode.setOnClickListener(v -> { deg = !deg; mode.setText(deg ? "Deg" : "Rad"); show(); });
+              root.addView(mode);
+              input = text("0", 44, Color.WHITE, Gravity.RIGHT | Gravity.BOTTOM);
+              input.setAutoSizeTextTypeUniformWithConfiguration(20, 52, 2, 2);
+              root.addView(input, new LinearLayout.LayoutParams(-1, 0, 2f));
+              result = text("", 26, 0xFF8E8E93, Gravity.RIGHT);
+              root.addView(result);
+              String[][] rows = {
+                {"2nd", "sin", "cos", "tan", "π"}, {"ln", "log", "√", "x²", "^"}, {"(", ")", "x!", "1/x", "e"},
+                {"7", "8", "9", "⌫", "AC"}, {"4", "5", "6", "×", "÷"}, {"1", "2", "3", "+", "−"}, {"0", ".", "%", "="}};
+              for (int r = 0; r < rows.length; r++) {
+                LinearLayout row = new LinearLayout(this);
+                for (String k : rows[r]) row.addView(key(k, r < 3), new LinearLayout.LayoutParams(0, -1, k.equals("=") ? 2 : 1));
+                root.addView(row, new LinearLayout.LayoutParams(-1, 0, r < 3 ? .75f : 1f));
+              }
+              FrameLayout frame = new FrameLayout(this);
+              frame.addView(root);
+              drop = new WaterDrop(this, root);
+              frame.addView(drop, new FrameLayout.LayoutParams(-1, -1));
+              setContentView(frame);
+              intro();
+            }
+
+            private TextView text(String s, float sp, int color, int gravity) {
+              TextView t = new TextView(this);
+              t.setText(s); t.setTextSize(sp); t.setTextColor(color); t.setGravity(gravity);
+              t.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+              t.setPadding((int) (8 * d), (int) (4 * d), (int) (8 * d), (int) (4 * d));
+              return t;
+            }
+
+            private View key(String k, boolean sci) {
+              boolean op = "×÷+−=".contains(k), top = k.equals("AC") || k.equals("⌫") || k.equals("%");
+              TextView t = text(k, sci ? 19 : 28, top ? Color.BLACK : Color.WHITE, Gravity.CENTER);
+              t.setPadding(0, 0, 0, 0);
+              GradientDrawable g = new GradientDrawable();
+              g.setColor(op ? 0xFFFF9F0A : top ? 0xFFA5A5AA : sci ? 0xFF1C1C1E : 0xFF333336);
+              g.setCornerRadius(100 * d);
+              FrameLayout cell = new FrameLayout(this);
+              int m = (int) (4 * d);
+              cell.setPadding(m, m, m, m);
+              t.setBackground(g);
+              cell.addView(t, new FrameLayout.LayoutParams(-1, -1));
+              t.setOnTouchListener((v, e) -> {
+                int a = e.getActionMasked();
+                if (a == MotionEvent.ACTION_DOWN) v.animate().scaleX(.9f).scaleY(.9f).setStartDelay(0).setDuration(80).start();
+                if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL)
+                  v.animate().scaleX(1).scaleY(1).setDuration(250).setInterpolator(new OvershootInterpolator(3)).start();
+                return false;
+              });
+              t.setOnClickListener(v -> press(((TextView) v).getText().toString()));
+              keys.add(t);
+              return cell;
+            }
+
+            private void intro() {
+              for (int n = 0; n < keys.size(); n++) {
+                View v = keys.get(n);
+                v.setAlpha(0); v.setScaleX(.4f); v.setScaleY(.4f); v.setTranslationY(60 * d);
+                v.animate().alpha(1).scaleX(1).scaleY(1).translationY(0).setStartDelay(150 + n * 22L)
+                  .setDuration(450).setInterpolator(new OvershootInterpolator()).start();
+              }
+              input.setAlpha(0);
+              input.animate().alpha(1).setStartDelay(500).setDuration(700).start();
+            }
+
+            @Override public boolean dispatchTouchEvent(MotionEvent e) {
+              int[] o = new int[2];
+              drop.getLocationOnScreen(o);
+              drop.touch(e.getActionMasked(), e.getRawX() - o[0], e.getRawY() - o[1]);
+              return super.dispatchTouchEvent(e);
+            }
+
+            private void press(String k) {
+              if (k.equals("2nd")) {
+                second = !second;
+                for (TextView t : keys) {
+                  String s = t.getText().toString().replace("⁻¹", "");
+                  if (s.equals("sin") || s.equals("cos") || s.equals("tan")) t.setText(second ? s + "⁻¹" : s);
+                }
+                return;
+              }
+              if (k.equals("=")) {
+                if (tokens.isEmpty()) return;
+                try {
+                  String v = format(Calc.eval(join(), deg));
+                  input.setText(v); result.setText("");
+                  tokens.clear();
+                  for (char c : v.toCharArray()) tokens.add(String.valueOf(c));
+                  done = true;
+                } catch (RuntimeException ex) { result.setText("Galat expression"); }
+                return;
+              }
+              boolean fresh = k.matches("[0-9.πe(√]|ln|log|sin.*|cos.*|tan.*");
+              if (k.equals("AC") || (done && fresh)) tokens.clear();
+              done = false;
+              if (k.equals("⌫")) { if (!tokens.isEmpty()) tokens.remove(tokens.size() - 1); }
+              else if (k.equals("x²")) tokens.add("²");
+              else if (k.equals("x!")) tokens.add("!");
+              else if (k.equals("1/x")) { if (!tokens.isEmpty()) { tokens.add(0, "1÷("); tokens.add(")"); } }
+              else if (k.equals("√") || k.equals("ln") || k.equals("log") || k.matches("(sin|cos|tan).*")) tokens.add(k + "(");
+              else if (!k.equals("AC")) tokens.add(k);
+              show();
+            }
+
+            private String join() { return String.join("", tokens); }
+
+            private void show() {
+              input.setText(tokens.isEmpty() ? "0" : join());
+              try { result.setText(tokens.isEmpty() ? "" : format(Calc.eval(join(), deg))); }
+              catch (RuntimeException ex) { result.setText(""); }
+            }
+
+            private static String format(double v) {
+              return new BigDecimal(v).round(new MathContext(12)).stripTrailingZeros().toString().replace('-', '−');
+            }
+          }
+          EOF
+          cat > app/src/main/java/com/aquacalc/app/WaterDrop.java <<'EOF'
+          package com.aquacalc.app;
+
+          import android.content.Context;
+          import android.graphics.*;
+          import android.os.Build;
+          import android.view.*;
+
+          public class WaterDrop extends View {
+            private final View behind;
+            private final Paint paint = new Paint(1);
+            private RuntimeShader shader;
+            private Bitmap back;
+            private float tx = -1, ty, hx, hy, vx, vy, x2, y2, ux, uy;
+
+            final String SRC =
+            "uniform shader bg; uniform float2 a; uniform float2 ra; uniform float2 b; uniform float2 rb; uniform float k;"
+            + "float cap(float2 p, float2 c, float2 r) { float2 q = p - c; q.x = max(abs(q.x) - (r.x - r.y), 0.0); return length(q) - r.y; }"
+            + "float sdf(float2 p) { float d1 = cap(p, a, ra); float d2 = cap(p, b, rb);"
+            + " float h = clamp(0.5 + 0.5 * (d2 - d1) / k, 0.0, 1.0); return mix(d2, d1, h) - k * h * (1.0 - h); }"
+            + "half4 main(float2 p) {"
+            + " float d = sdf(p);"
+            + " if (d > 0.0) { float sh = 0.25 * (1.0 - smoothstep(0.0, 16.0, sdf(p - float2(0.0, 9.0))));"
+            + "   return half4(half3(float3(0.02, 0.15, 0.35) * sh), half(sh)); }"
+            + " float2 n = normalize(float2(sdf(p + float2(1.0, 0.0)) - sdf(p - float2(1.0, 0.0)),"
+            + "   sdf(p + float2(0.0, 1.0)) - sdf(p - float2(0.0, 1.0))) + float2(0.0001));"
+            + " float depth = clamp(-d / ra.y, 0.0, 1.0); float edge = 1.0 - depth;"
+            + " float bend = edge * edge * edge * ra.y * 0.6;"
+            + " float2 q = p - (p - a) * 0.18 * depth - n * bend;"
+            + " float3 col = float3(bg.eval(q - n * bend * 0.12).r, bg.eval(q).g, bg.eval(q + n * bend * 0.12).b);"
+            + " col *= float3(0.95, 0.98, 1.02);"
+            + " float3 N = normalize(float3(n * edge, 0.25 + depth));"
+            + " float3 H = normalize(float3(-0.45, -0.65, 1.3));"
+            + " float spec = pow(max(dot(N, H), 0.0), 60.0);"
+            + " float rim = pow(edge, 4.0);"
+            + " float caustic = pow(max(dot(n, float2(0.35, 0.94)), 0.0), 3.0) * edge * edge;"
+            + " float shade = max(dot(n, float2(-0.35, -0.94)), 0.0) * rim;"
+            + " col = col * (1.0 - 0.28 * shade - 0.12 * rim) + float3(spec * 0.95 + rim * 0.22 + caustic * 0.6);"
+            + " float al = clamp(-d, 0.0, 1.0);"
+            + " return half4(half3(clamp(col, 0.0, 1.0) * al), half(al)); }";
+
+            public WaterDrop(Context c, View behind) { super(c); this.behind = behind; setAlpha(0); }
+
+            void touch(int action, float x, float y) {
+              if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
+                if (tx < 0) { hx = x2 = x; hy = y2 = y + 30; }
+                tx = x; ty = y;
+                animate().cancel(); setAlpha(1); invalidate();
+              } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                animate().alpha(0).setStartDelay(350).setDuration(300).withEndAction(this::invalidate).start();
+              }
+            }
+
+            @Override protected void onDraw(Canvas c) {
+              if (getWidth() == 0 || getHeight() == 0 || tx < 0 || getAlpha() == 0) return;
+              float r = 40 * getResources().getDisplayMetrics().density;
+              vx = (vx + (tx - hx) * .20f) * .70f; hx += vx;
+              vy = (vy + (ty - hy) * .20f) * .70f; hy += vy;
+              ux = (ux + (hx - x2) * .09f) * .74f; x2 += ux;
+              uy = (uy + (hy - y2) * .09f) * .74f; y2 += uy;
+              if (Build.VERSION.SDK_INT < 33) {
+                paint.setStyle(Paint.Style.FILL); paint.setColor(0x33FFFFFF);
+                c.drawCircle(hx, hy, r, paint);
+                paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(3); paint.setColor(0x99FFFFFF);
+                c.drawCircle(hx, hy, r, paint);
+              } else {
+                if (back == null || back.getWidth() != getWidth() || back.getHeight() != getHeight())
+                  back = Bitmap.createBitmap(getWidth(), getHeight(), Bitmap.Config.ARGB_8888);
+                back.eraseColor(0xFFDCEBFA);
+                behind.draw(new Canvas(back));
+                if (shader == null) shader = new RuntimeShader(SRC);
+                shader.setInputShader("bg", new BitmapShader(back, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
+                shader.setFloatUniform("a", hx, hy);
+                shader.setFloatUniform("ra", r, r);
+                shader.setFloatUniform("b", x2, y2);
+                shader.setFloatUniform("rb", r * .65f, r * .65f);
+                shader.setFloatUniform("k", r * .9f);
+                paint.setShader(shader);
+                c.drawRect(0, 0, getWidth(), getHeight(), paint);
+              }
+              postInvalidateOnAnimation();
+            }
+          }
+          EOF
+
+      - name: Build APK
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AquaCalc-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
