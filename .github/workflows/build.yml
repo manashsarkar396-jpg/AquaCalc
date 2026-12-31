@@ -25,12 +25,12 @@ jobs:
           android {
             namespace 'com.aquacalc.app'
             compileSdk 34
-            defaultConfig { applicationId 'com.aquacalc.app'; minSdk 26; targetSdk 34; versionCode 2; versionName '2.0' }
+            defaultConfig { applicationId 'com.aquacalc.app'; minSdk 26; targetSdk 34; versionCode 3; versionName '3.0' }
           }
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-            <application android:label="AquaCalc" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.Material.NoActionBar">
+            <application android:label="AquaCalc 3" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
@@ -117,7 +117,12 @@ jobs:
             private static BigDecimal pow(BigDecimal a, BigDecimal b) {
               if (b.stripTrailingZeros().scale() <= 0 && b.abs().compareTo(new BigDecimal(99999)) <= 0)
                 return check(a.pow(b.intValue(), MC));
-              return num(Math.pow(a.doubleValue(), b.doubleValue()));
+              if (a.signum() == 0 && b.signum() > 0) return BigDecimal.ZERO;
+              double l = log10(a) * b.doubleValue();
+              if (Math.abs(l) < 300) return num(Math.pow(a.doubleValue(), b.doubleValue()));
+              if (!(Math.abs(l) <= 100000)) throw new ArithmeticException();
+              int n = (int) Math.floor(l);
+              return num(Math.pow(10, l - n)).scaleByPowerOfTen(n);
             }
             private static BigDecimal sqrt(BigDecimal v) {
               if (v.signum() < 0) throw new ArithmeticException();
@@ -272,7 +277,10 @@ jobs:
                 input.setTranslationY(40 * d); input.setAlpha(0);
                 input.animate().translationY(0).alpha(1).setStartDelay(0).setDuration(300).start();
                   done = true;
-                } catch (RuntimeException ex) { result.setText("Galat expression"); }
+                } catch (RuntimeException ex) {
+                String m = String.valueOf(ex.getMessage());
+                result.setText(m.contains("ivision") ? "0 se divide nahi hota" : "Ye calculate nahi hua, expression check karo");
+              }
                 return;
               }
               boolean fresh = k.matches("[0-9.πe(√]|ln|log|sin.*|cos.*|tan.*");
@@ -283,7 +291,17 @@ jobs:
               else if (k.equals("x!")) tokens.add("!");
               else if (k.equals("1/x")) { if (!tokens.isEmpty()) { tokens.add(0, "1÷("); tokens.add(")"); } }
               else if (k.equals("√") || k.equals("ln") || k.equals("log") || k.matches("(sin|cos|tan).*")) tokens.add(k + "(");
-              else if (!k.equals("AC")) tokens.add(k);
+              else if (k.equals(".")) {
+              int j = tokens.size() - 1;
+              while (j >= 0 && tokens.get(j).matches("[0-9]")) j--;
+              if (j < 0 || !tokens.get(j).endsWith(".")) tokens.add(j == tokens.size() - 1 ? "0." : ".");
+            }
+            else if (k.matches("[+×÷−]")) {
+              String stop = k.equals("−") ? "[+−]" : "[+×÷−]";
+              while (!tokens.isEmpty() && tokens.get(tokens.size() - 1).matches(stop)) tokens.remove(tokens.size() - 1);
+              if (!tokens.isEmpty() || k.equals("−")) tokens.add(k);
+            }
+            else if (!k.equals("AC")) tokens.add(k);
               show();
             }
 
