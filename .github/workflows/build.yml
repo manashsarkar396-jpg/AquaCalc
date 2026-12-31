@@ -25,12 +25,12 @@ jobs:
           android {
             namespace 'com.aquacalc.app'
             compileSdk 34
-            defaultConfig { applicationId 'com.aquacalc.app'; minSdk 26; targetSdk 34; versionCode 3; versionName '3.0' }
+            defaultConfig { applicationId 'com.aquacalc.app'; minSdk 26; targetSdk 34; versionCode 4; versionName '4.0' }
           }
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-            <application android:label="AquaCalc 3" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.Material.NoActionBar">
+            <application android:label="AquaCalc 4" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
@@ -173,90 +173,141 @@ jobs:
           EOF
           cat > app/src/main/java/com/aquacalc/app/MainActivity.java <<'EOF'
           package com.aquacalc.app;
-
+          
           import android.app.Activity;
-          import android.graphics.Color;
-          import android.graphics.Typeface;
-          import android.graphics.drawable.GradientDrawable;
-          import android.os.Bundle;
+          import android.graphics.*;
+          import android.graphics.drawable.*;
+          import android.os.*;
           import android.view.*;
-          import android.view.animation.OvershootInterpolator;
+          import android.view.animation.*;
           import android.widget.*;
           import java.util.ArrayList;
-
+          import java.util.regex.*;
+          
           public class MainActivity extends Activity {
             private final ArrayList<String> tokens = new ArrayList<>();
-            private final ArrayList<TextView> keys = new ArrayList<>();
-            private TextView mode, input, result;
-                      private boolean deg = true, second = false, done = false;
+            private final ArrayList<Key> keys = new ArrayList<>();
+            private Key mode, input, result;
+            private boolean deg = true, second = false, done = false;
             private float d;
-
-            @Override protected void onCreate(Bundle b) {
-              super.onCreate(b);
+            private static final int GOLD = 0xFFE6C27A, NAVY = 0xFF07122A;
+          
+            // Indian comma: 1,000  1,00,000  1,00,00,000 (sirf dikhane ke liye)
+            static String commas(String s) {
+              Matcher m = Pattern.compile("(?<![0-9.])[0-9]{4,}").matcher(s);
+              StringBuffer out = new StringBuffer();
+              while (m.find()) {
+                String n = m.group();
+                StringBuilder b = new StringBuilder(n.substring(n.length() - 3));
+                for (int e = n.length() - 3; e > 0; e -= 2) b.insert(0, n.substring(Math.max(0, e - 2), e) + ",");
+                m.appendReplacement(out, b.toString());
+              }
+              m.appendTail(out);
+              return out.toString();
+            }
+          
+            private int dp(float v) { return (int) (v * d); }
+          
+            @Override protected void onCreate(Bundle state) {
+              super.onCreate(state);
               d = getResources().getDisplayMetrics().density;
-              getWindow().setStatusBarColor(Color.BLACK);
-              getWindow().setNavigationBarColor(Color.BLACK);
+              getWindow().setStatusBarColor(0xFF0C2147);
+              getWindow().setNavigationBarColor(0xFF03060F);
               LinearLayout root = new LinearLayout(this);
               root.setOrientation(LinearLayout.VERTICAL);
-              root.setBackgroundColor(Color.BLACK);
-              int p = (int) (10 * d);
-              root.setPadding(p, p, p, p);
-              mode = text("Deg", 16, 0xFFFF9F0A, Gravity.LEFT);
+              root.setBackground(new Sea());
+              root.setPadding(dp(10), dp(10), dp(10), dp(10));
+              mode = text("Deg", 16, GOLD, Gravity.LEFT);
               mode.setOnClickListener(v -> { deg = !deg; mode.setText(deg ? "Deg" : "Rad"); show(); });
               root.addView(mode);
+          
+              LinearLayout screen = new LinearLayout(this);
+              screen.setOrientation(LinearLayout.VERTICAL);
+              GradientDrawable glass = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0x2EFFFFFF, 0x08FFFFFF, 0x1456C8FF});
+              glass.setCornerRadius(dp(28));
+              glass.setStroke(dp(1), 0x66E6C27A);
+              screen.setBackground(glass);
+              screen.setPadding(dp(10), dp(6), dp(10), dp(8));
               input = text("0", 44, Color.WHITE, Gravity.RIGHT | Gravity.BOTTOM);
-              input.setAutoSizeTextTypeUniformWithConfiguration(20, 52, 2, 2);
-              root.addView(input, new LinearLayout.LayoutParams(-1, 0, 2f));
-              result = text("", 26, 0xFF8E8E93, Gravity.RIGHT);
-              root.addView(result);
+              input.setAutoSizeTextTypeUniformWithConfiguration(18, 52, 2, 2);
+              input.setShadowLayer(dp(12), 0, 0, 0xCC5CCBFF);
+              input.setPadding(dp(8), 0, dp(8), dp(30));
+              input.mirror = true;
+              screen.addView(input, new LinearLayout.LayoutParams(-1, 0, 1));
+              result = text("", 26, GOLD, Gravity.RIGHT);
+              result.setShadowLayer(dp(10), 0, 0, 0x99E6C27A);
+              screen.addView(result, new LinearLayout.LayoutParams(-1, -2));
+              LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, 0, 2f);
+              sp.setMargins(dp(4), 0, dp(4), dp(8));
+              root.addView(screen, sp);
+          
               String[][] rows = {
                 {"2nd", "sin", "cos", "tan", "π"}, {"ln", "log", "√", "x²", "^"}, {"(", ")", "x!", "1/x", "e"},
                 {"7", "8", "9", "⌫", "AC"}, {"4", "5", "6", "×", "÷"}, {"1", "2", "3", "+", "−"}, {"0", ".", "%", "="}};
               for (int r = 0; r < rows.length; r++) {
                 LinearLayout row = new LinearLayout(this);
+                row.setClipChildren(false);
                 for (String k : rows[r]) row.addView(key(k, r < 3), new LinearLayout.LayoutParams(0, -1, k.equals("=") ? 2 : 1));
                 root.addView(row, new LinearLayout.LayoutParams(-1, 0, r < 3 ? .75f : 1f));
               }
-              setContentView(root);
-              intro();
+              FrameLayout page = new FrameLayout(this);
+              page.addView(root);
+              setContentView(page);
+              for (Key k : keys) k.setAlpha(0);
+              Splash splash = new Splash(this);
+              page.addView(splash);
+              splash.start(() -> { page.removeView(splash); });
+              new Handler(Looper.getMainLooper()).postDelayed(this::intro, 1300);
             }
-
-            private TextView text(String s, float sp, int color, int gravity) {
-              TextView t = new Key(this);
+          
+            private Key text(String s, float sp, int color, int gravity) {
+              Key t = new Key(this);
               t.setText(s); t.setTextSize(sp); t.setTextColor(color); t.setGravity(gravity);
               t.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
-              t.setPadding((int) (8 * d), (int) (4 * d), (int) (8 * d), (int) (4 * d));
+              t.setPadding(dp(8), dp(4), dp(8), dp(4));
               return t;
             }
-
+          
             private View key(String k, boolean sci) {
               boolean op = "×÷+−=".contains(k), top = k.equals("AC") || k.equals("⌫") || k.equals("%");
-              TextView t = text(k, sci ? 19 : 28, top ? Color.BLACK : Color.WHITE, Gravity.CENTER);
+              Key t = text(k, sci ? 18 : 28, op ? NAVY : top ? GOLD : sci ? 0xFFA9DCF5 : Color.WHITE, Gravity.CENTER);
               t.setPadding(0, 0, 0, 0);
-              GradientDrawable g = new GradientDrawable();
-              g.setColor(op ? 0xFFFF9F0A : top ? 0xFFA5A5AA : sci ? 0xFF1C1C1E : 0xFF333336);
-              g.setCornerRadius(100 * d);
-              FrameLayout cell = new FrameLayout(this);
-              int m = (int) (4 * d);
-              cell.setPadding(m, m, m, m);
+              t.glass = true;
+              GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                op ? new int[]{0xFFFFE7B0, 0xFFD9AE5C, 0xFFA9782F}
+                : top ? new int[]{0x55E6C27A, 0x22E6C27A}
+                : sci ? new int[]{0x2656C8FF, 0x0D56C8FF}
+                : new int[]{0x38FFFFFF, 0x12FFFFFF});
+              g.setCornerRadius(dp(22));
+              g.setStroke(dp(1), op ? 0xAAFFF3D0 : 0x40BFE6FF);
               t.setBackground(g);
+              if (op && Build.VERSION.SDK_INT >= 28) {
+                t.setElevation(dp(8));
+                t.setOutlineSpotShadowColor(GOLD);
+                t.setOutlineAmbientShadowColor(GOLD);
+              }
+              FrameLayout cell = new FrameLayout(this);
+              cell.setClipChildren(false);
+              cell.setClipToPadding(false);
+              cell.setPadding(dp(4), dp(4), dp(4), dp(4));
               cell.addView(t, new FrameLayout.LayoutParams(-1, -1));
               t.setOnClickListener(v -> press(((TextView) v).getText().toString()));
               keys.add(t);
               return cell;
             }
-
+          
             private void intro() {
               for (int n = 0; n < keys.size(); n++) {
-                View v = keys.get(n);
-                v.setAlpha(0); v.setScaleX(.4f); v.setScaleY(.4f); v.setTranslationY(60 * d);
-                v.animate().alpha(1).scaleX(1).scaleY(1).translationY(0).setStartDelay(100 + (n / 5) * 55L + (n % 5) * 18L)
-                  .setDuration(450).setInterpolator(new android.view.animation.DecelerateInterpolator(2.5f)).start();
+                Key v = keys.get(n);
+                long at = (n / 5) * 70L + (n % 5) * 35L;
+                v.setScaleX(.3f); v.setScaleY(.3f); v.setRotationX(-90); v.setTranslationY(40 * d);
+                v.animate().alpha(1).scaleX(1).scaleY(1).rotationX(0).translationY(0).setStartDelay(at)
+                  .setDuration(600).setInterpolator(new OvershootInterpolator(1.6f)).start();
+                v.postDelayed(() -> v.ripple(v.getWidth() / 2f, v.getHeight() / 2f), at + 250);
               }
-              input.setAlpha(0);
-              input.animate().alpha(1).setStartDelay(500).setDuration(700).start();
             }
-
+          
             private void press(String k) {
               if (k.equals("2nd")) {
                 second = !second;
@@ -270,17 +321,17 @@ jobs:
                 if (tokens.isEmpty()) return;
                 try {
                   String v = Calc.pretty(Calc.eval(join(), deg));
-                  input.setText(v); result.setText("");
+                  input.setText(commas(v)); result.setText("");
                   tokens.clear();
                   if (v.contains("×") || v.startsWith("−")) tokens.add("(" + v + ")");
-                else for (char c : v.toCharArray()) tokens.add(String.valueOf(c));
-                input.setTranslationY(40 * d); input.setAlpha(0);
-                input.animate().translationY(0).alpha(1).setStartDelay(0).setDuration(300).start();
+                  else for (char c : v.toCharArray()) tokens.add(String.valueOf(c));
+                  input.setTranslationY(40 * d); input.setAlpha(0);
+                  input.animate().translationY(0).alpha(1).setStartDelay(0).setDuration(300).start();
                   done = true;
                 } catch (RuntimeException ex) {
-                String m = String.valueOf(ex.getMessage());
-                result.setText(m.contains("ivision") ? "0 se divide nahi hota" : "Ye calculate nahi hua, expression check karo");
-              }
+                  String m = String.valueOf(ex.getMessage());
+                  result.setText(m.contains("ivision") ? "0 se divide nahi hota" : "Ye calculate nahi hua, expression check karo");
+                }
                 return;
               }
               boolean fresh = k.matches("[0-9.πe(√]|ln|log|sin.*|cos.*|tan.*");
@@ -292,99 +343,213 @@ jobs:
               else if (k.equals("1/x")) { if (!tokens.isEmpty()) { tokens.add(0, "1÷("); tokens.add(")"); } }
               else if (k.equals("√") || k.equals("ln") || k.equals("log") || k.matches("(sin|cos|tan).*")) tokens.add(k + "(");
               else if (k.equals(".")) {
-              int j = tokens.size() - 1;
-              while (j >= 0 && tokens.get(j).matches("[0-9]")) j--;
-              if (j < 0 || !tokens.get(j).endsWith(".")) tokens.add(j == tokens.size() - 1 ? "0." : ".");
-            }
-            else if (k.matches("[+×÷−]")) {
-              String stop = k.equals("−") ? "[+−]" : "[+×÷−]";
-              while (!tokens.isEmpty() && tokens.get(tokens.size() - 1).matches(stop)) tokens.remove(tokens.size() - 1);
-              if (!tokens.isEmpty() || k.equals("−")) tokens.add(k);
-            }
-            else if (!k.equals("AC")) tokens.add(k);
+                int j = tokens.size() - 1;
+                while (j >= 0 && tokens.get(j).matches("[0-9]")) j--;
+                if (j < 0 || !tokens.get(j).endsWith(".")) tokens.add(j == tokens.size() - 1 ? "0." : ".");
+              }
+              else if (k.matches("[+×÷−]")) {
+                String stop = k.equals("−") ? "[+−]" : "[+×÷−]";
+                while (!tokens.isEmpty() && tokens.get(tokens.size() - 1).matches(stop)) tokens.remove(tokens.size() - 1);
+                if (!tokens.isEmpty() || k.equals("−")) tokens.add(k);
+              }
+              else if (!k.equals("AC")) tokens.add(k);
               show();
             }
-
+          
             private String join() { return String.join("", tokens); }
-
+          
             private void show() {
-              input.setText(tokens.isEmpty() ? "0" : join());
-              try { result.setText(tokens.isEmpty() ? "" : Calc.pretty(Calc.eval(join(), deg))); }
+              input.setText(tokens.isEmpty() ? "0" : commas(join()));
+              try { result.setText(tokens.isEmpty() ? "" : commas(Calc.pretty(Calc.eval(join(), deg)))); }
               catch (RuntimeException ex) { result.setText(""); }
             }
           }
           EOF
           cat > app/src/main/java/com/aquacalc/app/Key.java <<'EOF'
           package com.aquacalc.app;
-
+          
           import android.animation.ValueAnimator;
           import android.content.Context;
           import android.graphics.*;
           import android.view.*;
           import android.view.animation.*;
           import android.widget.TextView;
-
+          
           class Key extends TextView {
             private final Paint paint = new Paint(1);
             private final Path clip = new Path();
             private float px, py, t = 1;
             private ValueAnimator wave;
-
+            boolean glass, mirror;
+          
             Key(Context c) { super(c); }
-
+          
+            void ripple(float x, float y) {
+              px = x; py = y;
+              if (wave != null) wave.cancel();
+              wave = ValueAnimator.ofFloat(0, 1);
+              wave.setDuration(900);
+              wave.setInterpolator(new LinearInterpolator());
+              wave.addUpdateListener(v -> { t = (float) v.getAnimatedValue(); invalidate(); });
+              wave.start();
+            }
+          
             @Override public boolean onTouchEvent(MotionEvent e) {
               int a = e.getActionMasked();
               if (a == MotionEvent.ACTION_DOWN) {
-                px = e.getX(); py = e.getY();
-                animate().scaleX(.86f).scaleY(.86f).setStartDelay(0).setDuration(90)
-                  .setInterpolator(new DecelerateInterpolator()).start();
-                if (wave != null) wave.cancel();
-                wave = ValueAnimator.ofFloat(0, 1);
-                wave.setDuration(550);
-                wave.setInterpolator(new DecelerateInterpolator());
-                wave.addUpdateListener(v -> { t = (float) v.getAnimatedValue(); invalidate(); });
-                wave.start();
+                animate().scaleX(.88f).scaleY(.88f).setStartDelay(0).setDuration(90).start();
+                ripple(e.getX(), e.getY());
               } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
                 animate().scaleX(1).scaleY(1).setStartDelay(0).setDuration(450)
-                  .setInterpolator(new OvershootInterpolator(4.5f)).start();
+                  .setInterpolator(new OvershootInterpolator(4f)).start();
               }
               return super.onTouchEvent(e);
             }
-
+          
             @Override protected void onDraw(Canvas c) {
               int w = getWidth(), h = getHeight();
+              float d = getResources().getDisplayMetrics().density;
+              if (glass) {
+                // upar ka kaanch jaisa reflection aur neeche ki chamak
+                paint.setStyle(Paint.Style.FILL);
+                paint.setShader(new LinearGradient(0, 0, 0, h * .5f, 0x55FFFFFF, 0x05FFFFFF, Shader.TileMode.CLAMP));
+                c.drawRoundRect(5 * d, 2 * d, w - 5 * d, h * .48f, 18 * d, 18 * d, paint);
+                paint.setShader(new RadialGradient(w / 2f, h, w * .6f, 0x446FD6FF, 0, Shader.TileMode.CLAMP));
+                c.drawRect(w * .15f, h * .6f, w * .85f, h - 2 * d, paint);
+                paint.setShader(null);
+              }
               if (t < 1) {
-                float round = Math.min(w, h) / 2f, rad = 1 + t * Math.max(w, h);
                 clip.reset();
-                clip.addRoundRect(0, 0, w, h, round, round, Path.Direction.CW);
+                clip.addRoundRect(0, 0, w, h, 22 * d, 22 * d, Path.Direction.CW);
                 c.save();
                 c.clipPath(clip);
-                int alpha = (int) (150 * (1 - t));
+                float max = Math.max(w, h) * 1.1f;
                 paint.setStyle(Paint.Style.FILL);
-                paint.setShader(new RadialGradient(px, py, rad, new int[]{0x00FFFFFF, Color.argb(alpha, 180, 220, 255), 0},
-                  new float[]{.35f, .85f, 1}, Shader.TileMode.CLAMP));
-                c.drawCircle(px, py, rad, paint);
+                paint.setShader(new RadialGradient(px, py, max * .6f,
+                  Color.argb((int) (130 * (1 - t)), 110, 215, 255), 0, Shader.TileMode.CLAMP));
+                c.drawRect(0, 0, w, h, paint);
                 paint.setShader(null);
                 paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(2 * getResources().getDisplayMetrics().density);
-                paint.setColor(Color.argb(alpha, 255, 255, 255));
-                c.drawCircle(px, py, rad * .75f, paint);
+                for (int k = 0; k < 4; k++) {
+                  float q = t * 1.6f - k * .18f;
+                  if (q <= 0 || q >= 1) continue;
+                  float r = max * (1 - (1 - q) * (1 - q)), fade = (1 - q) * (1 - k * .2f);
+                  paint.setStrokeWidth((1 + 4 * (1 - q)) * d);
+                  paint.setColor(Color.argb((int) (110 * fade), 0, 20, 60));
+                  c.drawCircle(px, py, Math.max(0, r - 4 * d), paint);
+                  paint.setColor(Color.argb((int) (230 * fade), 220, 245, 255));
+                  c.drawCircle(px, py, r, paint);
+                }
                 c.restore();
               }
               super.onDraw(c);
+              if (mirror) {
+                int base = getBaseline() + (int) (4 * d);
+                c.saveLayerAlpha(0, base, w, h, 55);
+                c.scale(1, -1, 0, base);
+                super.onDraw(c);
+                c.restore();
+              }
+            }
+          }
+          EOF
+          cat > app/src/main/java/com/aquacalc/app/Sea.java <<'EOF'
+          package com.aquacalc.app;
+          
+          import android.graphics.*;
+          import android.graphics.drawable.Drawable;
+          
+          class Sea extends Drawable {
+            private final Paint p = new Paint(1);
+            @Override public void draw(Canvas c) {
+              int w = getBounds().width(), h = getBounds().height();
+              p.setShader(new LinearGradient(0, 0, 0, h, new int[]{0xFF0C2147, 0xFF07122A, 0xFF03060F}, null, Shader.TileMode.CLAMP));
+              c.drawRect(getBounds(), p);
+              glow(c, w * .9f, h * .1f, w * .8f, 0x552EC5FF);
+              glow(c, 0, h * .55f, w * .9f, 0x334B5DFF);
+              glow(c, w * .7f, h, w * .8f, 0x33E6C27A);
+            }
+            private void glow(Canvas c, float x, float y, float r, int color) {
+              p.setShader(new RadialGradient(x, y, r, color, color & 0x00FFFFFF, Shader.TileMode.CLAMP));
+              c.drawCircle(x, y, r, p);
+            }
+            @Override public void setAlpha(int a) {}
+            @Override public void setColorFilter(ColorFilter f) {}
+            @Override public int getOpacity() { return PixelFormat.OPAQUE; }
+          }
+          EOF
+          cat > app/src/main/java/com/aquacalc/app/Splash.java <<'EOF'
+          package com.aquacalc.app;
+          
+          import android.animation.ValueAnimator;
+          import android.content.Context;
+          import android.graphics.*;
+          import android.view.View;
+          import android.view.animation.LinearInterpolator;
+          
+          class Splash extends View {
+            private final Paint p = new Paint(1);
+            private final Sea sea = new Sea();
+            private float t;
+            Splash(Context c) { super(c); setClickable(true); }
+          
+            void start(Runnable end) {
+              ValueAnimator a = ValueAnimator.ofFloat(0, 1);
+              a.setDuration(1900);
+              a.setInterpolator(new LinearInterpolator());
+              a.addUpdateListener(v -> {
+                t = (float) v.getAnimatedValue();
+                setAlpha(t < .7f ? 1 : (1 - t) / .3f);
+                invalidate();
+                if (t >= 1) post(end);
+              });
+              a.start();
+            }
+          
+            @Override protected void onDraw(Canvas c) {
+              float w = getWidth(), h = getHeight(), x = w / 2, y = h * .42f, d = getResources().getDisplayMetrics().density;
+              sea.setBounds(0, 0, (int) w, (int) h);
+              sea.draw(c);
+              p.setShader(null);
+              if (t < .25f) {
+                float q = t / .25f, dy = y * q * q;
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(0xFFBDEBFF);
+                p.setShadowLayer(18 * d, 0, 0, 0xFF5CCBFF);
+                c.drawOval(x - 6 * d, dy - 14 * d, x + 6 * d, dy + 8 * d, p);
+                return;
+              }
+              p.clearShadowLayer();
+              p.setStyle(Paint.Style.STROKE);
+              for (int k = 0; k < 5; k++) {
+                float q = (t - .25f) * 1.7f - k * .12f;
+                if (q <= 0 || q >= 1) continue;
+                float r = w * .7f * q;
+                p.setStrokeWidth((1 + 5 * (1 - q)) * d);
+                p.setColor(Color.argb((int) (220 * (1 - q)), 170, 228, 255));
+                c.drawOval(x - r, y - r * .38f, x + r, y + r * .38f, p);
+              }
+              float q = Math.min(1, (t - .25f) / .3f);
+              p.setStyle(Paint.Style.FILL);
+              p.setTextAlign(Paint.Align.CENTER);
+              p.setTextSize(42 * d);
+              p.setLetterSpacing(.04f + .1f * (1 - q));
+              p.setColor(Color.argb((int) (255 * q), 230, 194, 122));
+              p.setShadowLayer(16 * d, 0, 0, 0xAAE6C27A);
+              c.drawText("AquaCalc", x, y - 20 * d * q, p);
             }
           }
           EOF
           mkdir -p app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
           cat > app/src/main/res/drawable/ic_bg.xml <<'EOF'
           <shape xmlns:android="http://schemas.android.com/apk/res/android">
-            <gradient android:angle="270" android:startColor="#48484A" android:endColor="#000000"/>
+            <gradient android:angle="270" android:startColor="#17417A" android:endColor="#03060F"/>
           </shape>
           EOF
           cat > app/src/main/res/drawable/ic_fg.xml <<'EOF'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
             android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-            <path android:fillColor="#FF9F0A" android:pathData="M54,24C54,24 32,48 32,62a22,22 0,0 0,44 0C76,48 54,24 54,24z"/>
+            <path android:fillColor="#E6C27A" android:pathData="M54,24C54,24 32,48 32,62a22,22 0,0 0,44 0C76,48 54,24 54,24z"/>
             <path android:strokeColor="#99FFFFFF" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M39,60C40,52 45,45 49,40"/>
             <path android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M45,59L63,59M45,70L63,70"/>
           </vector>
