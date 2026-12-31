@@ -25,12 +25,12 @@ jobs:
           android {
             namespace 'com.aquacalc.app'
             compileSdk 34
-            defaultConfig { applicationId 'com.aquacalc.app'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+            defaultConfig { applicationId 'com.aquacalc.app'; minSdk 26; targetSdk 34; versionCode 2; versionName '2.0' }
           }
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-            <application android:label="AquaCalc" android:theme="@android:style/Theme.Material.NoActionBar">
+            <application android:label="AquaCalc" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
@@ -43,75 +43,125 @@ jobs:
           cat > app/src/main/java/com/aquacalc/app/Calc.java <<'EOF'
           package com.aquacalc.app;
 
+          import java.math.*;
+
           class Calc {
+            private static final MathContext MC = new MathContext(34);
+            private static final BigDecimal HUNDRED = new BigDecimal(100);
             private final String s; private int i; private final boolean deg;
             private Calc(String s, boolean deg) { this.s = s; this.deg = deg; }
 
-            static double eval(String s, boolean deg) {
+            static BigDecimal eval(String s, boolean deg) {
               Calc c = new Calc(s, deg);
-              double v = c.expr();
-              if (c.i < s.length() || Double.isNaN(v) || Double.isInfinite(v)) throw new ArithmeticException();
+              BigDecimal v = c.expr();
+              if (c.i < s.length()) throw new ArithmeticException();
               return v;
             }
+            static String pretty(BigDecimal v) {
+              if (v.signum() == 0) return "0";
+              int exp = v.precision() - v.scale() - 1;
+              String out;
+              if (exp >= -9 && exp < 21) {
+                boolean whole = v.stripTrailingZeros().scale() <= 0;
+                out = v.round(new MathContext(whole ? 21 : 15)).stripTrailingZeros().toPlainString();
+              } else {
+                BigDecimal r = v.round(new MathContext(12));
+                int e = r.precision() - r.scale() - 1;
+                out = r.movePointLeft(e).stripTrailingZeros().toPlainString() + "×10^" + e;
+              }
+              return out.replace('-', '−');
+            }
             private boolean eat(String t) { if (s.startsWith(t, i)) { i += t.length(); return true; } return false; }
-            private double expr() {
-              double v = term();
+            private static BigDecimal num(double d) { return BigDecimal.valueOf(d); }
+            private static BigDecimal check(BigDecimal v) {
+              if (Math.abs((long) v.precision() - v.scale()) > 100000) throw new ArithmeticException();
+              return v;
+            }
+            private BigDecimal expr() {
+              BigDecimal v = term();
               while (true) {
-                if (eat("+")) v += term(); else if (eat("−") || eat("-")) v -= term(); else return v;
+                boolean plus = eat("+");
+                if (!plus && !eat("−") && !eat("-")) return v;
+                int from = i;
+                BigDecimal t = term();
+                if (s.substring(from, i).matches("[0-9.]+%")) t = v.multiply(t, MC);
+                BigDecimal r = plus ? v.add(t, MC) : v.subtract(t, MC);
+                if (r.abs().compareTo(v.abs().max(t.abs()).movePointLeft(30)) < 0) r = BigDecimal.ZERO;
+                v = r;
               }
             }
-            private double term() {
-              double v = unary();
+            private BigDecimal term() {
+              BigDecimal v = unary();
               while (i < s.length()) {
                 char n = s.charAt(i);
                 boolean digit = Character.isDigit(n) && i > 0 && !Character.isDigit(s.charAt(i - 1)) && s.charAt(i - 1) != '.';
-                if (eat("×")) v *= unary();
-                else if (eat("÷")) v /= unary();
-                else if (digit || n == '(' || n == '√' || Character.isLetter(n)) v *= unary();
+                if (eat("×")) v = v.multiply(unary(), MC);
+                else if (eat("÷")) v = v.divide(unary(), MC);
+                else if (digit || n == '(' || n == '√' || Character.isLetter(n)) v = v.multiply(unary(), MC);
                 else break;
+                check(v);
               }
               return v;
             }
-            private double unary() {
-              if (eat("−") || eat("-")) return -unary();
-              double v = primary();
+            private BigDecimal unary() {
+              if (eat("−") || eat("-")) return unary().negate();
+              BigDecimal v = primary();
               while (true) {
-                if (eat("!")) v = fact(v); else if (eat("%")) v /= 100; else if (eat("²")) v *= v; else break;
+                if (eat("!")) v = fact(v);
+                else if (eat("%")) v = v.divide(HUNDRED, MC);
+                else if (eat("²")) v = check(v.multiply(v, MC));
+                else break;
               }
-              return eat("^") ? Math.pow(v, unary()) : v;
+              return eat("^") ? pow(v, unary()) : v;
             }
-            private double group() { double v = expr(); eat(")"); return v; }
-            private double primary() {
+            private static BigDecimal pow(BigDecimal a, BigDecimal b) {
+              if (b.stripTrailingZeros().scale() <= 0 && b.abs().compareTo(new BigDecimal(99999)) <= 0)
+                return check(a.pow(b.intValue(), MC));
+              return num(Math.pow(a.doubleValue(), b.doubleValue()));
+            }
+            private static BigDecimal sqrt(BigDecimal v) {
+              if (v.signum() < 0) throw new ArithmeticException();
+              if (v.signum() == 0) return v;
+              int half = (v.precision() - v.scale()) / 2;
+              BigDecimal x = num(Math.sqrt(v.movePointLeft(2 * half).doubleValue())).movePointRight(half);
+              for (int k = 0; k < 3; k++) x = x.add(v.divide(x, MC)).divide(new BigDecimal(2), MC);
+              return x;
+            }
+            private static double log10(BigDecimal v) {
+              if (v.signum() <= 0) throw new ArithmeticException();
+              int e = v.precision() - v.scale() - 1;
+              return e + Math.log10(v.movePointLeft(e).doubleValue());
+            }
+            private BigDecimal group() { BigDecimal v = expr(); eat(")"); return v; }
+            private BigDecimal primary() {
               if (eat("(")) return group();
-              if (eat("π")) return Math.PI;
-              if (eat("e")) return Math.E;
-              if (eat("√(")) return Math.sqrt(group());
-              if (eat("ln(")) return Math.log(group());
-              if (eat("log(")) return Math.log10(group());
+              if (eat("π")) return new BigDecimal("3.141592653589793238462643383279503");
+              if (eat("e")) return new BigDecimal("2.718281828459045235360287471352662");
+              if (eat("√(")) return sqrt(group());
+              if (eat("ln(")) return num(log10(group()) * Math.log(10));
+              if (eat("log(")) return num(log10(group()));
               String[] f = {"sin⁻¹(", "cos⁻¹(", "tan⁻¹(", "sin(", "cos(", "tan("};
               for (int k = 0; k < f.length; k++) if (eat(f[k])) {
-                double x = group();
+                BigDecimal x = group();
                 if (k < 3) {
-                  double r = k == 0 ? Math.asin(x) : k == 1 ? Math.acos(x) : Math.atan(x);
-                  return deg ? Math.toDegrees(r) : r;
+                  double d = x.doubleValue();
+                  double r = k == 0 ? Math.asin(d) : k == 1 ? Math.acos(d) : Math.atan(d);
+                  return num(deg ? Math.toDegrees(r) : r);
                 }
-                double a = deg ? Math.toRadians(x) : x;
+                double a = deg ? Math.toRadians(x.remainder(new BigDecimal(360)).doubleValue()) : x.doubleValue();
                 if (k == 5 && Math.abs(Math.cos(a)) < 1e-12) throw new ArithmeticException();
                 double r = k == 3 ? Math.sin(a) : k == 4 ? Math.cos(a) : Math.tan(a);
-                return Math.abs(r) < 1e-12 ? 0 : r;
+                return Math.abs(r) < 1e-12 ? BigDecimal.ZERO : num(r);
               }
               int a = i;
               while (i < s.length() && (Character.isDigit(s.charAt(i)) || s.charAt(i) == '.')) i++;
-              if (i > a && eat("E")) {
-                if (!eat("+") && !eat("-")) eat("−");
-                while (i < s.length() && Character.isDigit(s.charAt(i))) i++;
-              }
-              return Double.parseDouble(s.substring(a, i).replace('−', '-'));
+              return new BigDecimal(s.substring(a, i));
             }
-            private static double fact(double n) {
-              if (n < 0 || n > 170 || n != Math.floor(n)) throw new ArithmeticException();
-              double r = 1;
-              for (int k = 2; k <= n; k++) r *= k;
+            private static BigDecimal fact(BigDecimal n) {
+              if (n.signum() < 0 || n.compareTo(new BigDecimal(5000)) > 0 || n.stripTrailingZeros().scale() > 0)
+                throw new ArithmeticException();
+              BigDecimal r = BigDecimal.ONE;
+              for (int k = 2; k <= n.intValue(); k++) r = r.multiply(new BigDecimal(k), MC);
               return r;
             }
           }
@@ -127,15 +177,13 @@ jobs:
           import android.view.*;
           import android.view.animation.OvershootInterpolator;
           import android.widget.*;
-          import java.math.*;
           import java.util.ArrayList;
 
           public class MainActivity extends Activity {
             private final ArrayList<String> tokens = new ArrayList<>();
             private final ArrayList<TextView> keys = new ArrayList<>();
             private TextView mode, input, result;
-            private WaterDrop drop;
-            private boolean deg = true, second = false, done = false;
+                      private boolean deg = true, second = false, done = false;
             private float d;
 
             @Override protected void onCreate(Bundle b) {
@@ -164,16 +212,12 @@ jobs:
                 for (String k : rows[r]) row.addView(key(k, r < 3), new LinearLayout.LayoutParams(0, -1, k.equals("=") ? 2 : 1));
                 root.addView(row, new LinearLayout.LayoutParams(-1, 0, r < 3 ? .75f : 1f));
               }
-              FrameLayout frame = new FrameLayout(this);
-              frame.addView(root);
-              drop = new WaterDrop(this, root);
-              frame.addView(drop, new FrameLayout.LayoutParams(-1, -1));
-              setContentView(frame);
+              setContentView(root);
               intro();
             }
 
             private TextView text(String s, float sp, int color, int gravity) {
-              TextView t = new TextView(this);
+              TextView t = new Key(this);
               t.setText(s); t.setTextSize(sp); t.setTextColor(color); t.setGravity(gravity);
               t.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
               t.setPadding((int) (8 * d), (int) (4 * d), (int) (8 * d), (int) (4 * d));
@@ -192,13 +236,6 @@ jobs:
               cell.setPadding(m, m, m, m);
               t.setBackground(g);
               cell.addView(t, new FrameLayout.LayoutParams(-1, -1));
-              t.setOnTouchListener((v, e) -> {
-                int a = e.getActionMasked();
-                if (a == MotionEvent.ACTION_DOWN) v.animate().scaleX(.9f).scaleY(.9f).setStartDelay(0).setDuration(80).start();
-                if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL)
-                  v.animate().scaleX(1).scaleY(1).setDuration(250).setInterpolator(new OvershootInterpolator(3)).start();
-                return false;
-              });
               t.setOnClickListener(v -> press(((TextView) v).getText().toString()));
               keys.add(t);
               return cell;
@@ -208,18 +245,11 @@ jobs:
               for (int n = 0; n < keys.size(); n++) {
                 View v = keys.get(n);
                 v.setAlpha(0); v.setScaleX(.4f); v.setScaleY(.4f); v.setTranslationY(60 * d);
-                v.animate().alpha(1).scaleX(1).scaleY(1).translationY(0).setStartDelay(150 + n * 22L)
-                  .setDuration(450).setInterpolator(new OvershootInterpolator()).start();
+                v.animate().alpha(1).scaleX(1).scaleY(1).translationY(0).setStartDelay(100 + (n / 5) * 55L + (n % 5) * 18L)
+                  .setDuration(450).setInterpolator(new android.view.animation.DecelerateInterpolator(2.5f)).start();
               }
               input.setAlpha(0);
               input.animate().alpha(1).setStartDelay(500).setDuration(700).start();
-            }
-
-            @Override public boolean dispatchTouchEvent(MotionEvent e) {
-              int[] o = new int[2];
-              drop.getLocationOnScreen(o);
-              drop.touch(e.getActionMasked(), e.getRawX() - o[0], e.getRawY() - o[1]);
-              return super.dispatchTouchEvent(e);
             }
 
             private void press(String k) {
@@ -234,10 +264,13 @@ jobs:
               if (k.equals("=")) {
                 if (tokens.isEmpty()) return;
                 try {
-                  String v = format(Calc.eval(join(), deg));
+                  String v = Calc.pretty(Calc.eval(join(), deg));
                   input.setText(v); result.setText("");
                   tokens.clear();
-                  for (char c : v.toCharArray()) tokens.add(String.valueOf(c));
+                  if (v.contains("×") || v.startsWith("−")) tokens.add("(" + v + ")");
+                else for (char c : v.toCharArray()) tokens.add(String.valueOf(c));
+                input.setTranslationY(40 * d); input.setAlpha(0);
+                input.animate().translationY(0).alpha(1).setStartDelay(0).setDuration(300).start();
                   done = true;
                 } catch (RuntimeException ex) { result.setText("Galat expression"); }
                 return;
@@ -258,98 +291,91 @@ jobs:
 
             private void show() {
               input.setText(tokens.isEmpty() ? "0" : join());
-              try { result.setText(tokens.isEmpty() ? "" : format(Calc.eval(join(), deg))); }
+              try { result.setText(tokens.isEmpty() ? "" : Calc.pretty(Calc.eval(join(), deg))); }
               catch (RuntimeException ex) { result.setText(""); }
-            }
-
-            private static String format(double v) {
-              return new BigDecimal(v).round(new MathContext(12)).stripTrailingZeros().toString().replace('-', '−');
             }
           }
           EOF
-          cat > app/src/main/java/com/aquacalc/app/WaterDrop.java <<'EOF'
+          cat > app/src/main/java/com/aquacalc/app/Key.java <<'EOF'
           package com.aquacalc.app;
 
+          import android.animation.ValueAnimator;
           import android.content.Context;
           import android.graphics.*;
-          import android.os.Build;
           import android.view.*;
+          import android.view.animation.*;
+          import android.widget.TextView;
 
-          public class WaterDrop extends View {
-            private final View behind;
+          class Key extends TextView {
             private final Paint paint = new Paint(1);
-            private RuntimeShader shader;
-            private Bitmap back;
-            private float tx = -1, ty, hx, hy, vx, vy, x2, y2, ux, uy;
+            private final Path clip = new Path();
+            private float px, py, t = 1;
+            private ValueAnimator wave;
 
-            final String SRC =
-            "uniform shader bg; uniform float2 a; uniform float2 ra; uniform float2 b; uniform float2 rb; uniform float k;"
-            + "float cap(float2 p, float2 c, float2 r) { float2 q = p - c; q.x = max(abs(q.x) - (r.x - r.y), 0.0); return length(q) - r.y; }"
-            + "float sdf(float2 p) { float d1 = cap(p, a, ra); float d2 = cap(p, b, rb);"
-            + " float h = clamp(0.5 + 0.5 * (d2 - d1) / k, 0.0, 1.0); return mix(d2, d1, h) - k * h * (1.0 - h); }"
-            + "half4 main(float2 p) {"
-            + " float d = sdf(p);"
-            + " if (d > 0.0) { float sh = 0.25 * (1.0 - smoothstep(0.0, 16.0, sdf(p - float2(0.0, 9.0))));"
-            + "   return half4(half3(float3(0.02, 0.15, 0.35) * sh), half(sh)); }"
-            + " float2 n = normalize(float2(sdf(p + float2(1.0, 0.0)) - sdf(p - float2(1.0, 0.0)),"
-            + "   sdf(p + float2(0.0, 1.0)) - sdf(p - float2(0.0, 1.0))) + float2(0.0001));"
-            + " float depth = clamp(-d / ra.y, 0.0, 1.0); float edge = 1.0 - depth;"
-            + " float bend = edge * edge * edge * ra.y * 0.6;"
-            + " float2 q = p - (p - a) * 0.18 * depth - n * bend;"
-            + " float3 col = float3(bg.eval(q - n * bend * 0.12).r, bg.eval(q).g, bg.eval(q + n * bend * 0.12).b);"
-            + " col *= float3(0.95, 0.98, 1.02);"
-            + " float3 N = normalize(float3(n * edge, 0.25 + depth));"
-            + " float3 H = normalize(float3(-0.45, -0.65, 1.3));"
-            + " float spec = pow(max(dot(N, H), 0.0), 60.0);"
-            + " float rim = pow(edge, 4.0);"
-            + " float caustic = pow(max(dot(n, float2(0.35, 0.94)), 0.0), 3.0) * edge * edge;"
-            + " float shade = max(dot(n, float2(-0.35, -0.94)), 0.0) * rim;"
-            + " col = col * (1.0 - 0.28 * shade - 0.12 * rim) + float3(spec * 0.95 + rim * 0.22 + caustic * 0.6);"
-            + " float al = clamp(-d, 0.0, 1.0);"
-            + " return half4(half3(clamp(col, 0.0, 1.0) * al), half(al)); }";
+            Key(Context c) { super(c); }
 
-            public WaterDrop(Context c, View behind) { super(c); this.behind = behind; setAlpha(0); }
-
-            void touch(int action, float x, float y) {
-              if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
-                if (tx < 0) { hx = x2 = x; hy = y2 = y + 30; }
-                tx = x; ty = y;
-                animate().cancel(); setAlpha(1); invalidate();
-              } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                animate().alpha(0).setStartDelay(350).setDuration(300).withEndAction(this::invalidate).start();
+            @Override public boolean onTouchEvent(MotionEvent e) {
+              int a = e.getActionMasked();
+              if (a == MotionEvent.ACTION_DOWN) {
+                px = e.getX(); py = e.getY();
+                animate().scaleX(.86f).scaleY(.86f).setStartDelay(0).setDuration(90)
+                  .setInterpolator(new DecelerateInterpolator()).start();
+                if (wave != null) wave.cancel();
+                wave = ValueAnimator.ofFloat(0, 1);
+                wave.setDuration(550);
+                wave.setInterpolator(new DecelerateInterpolator());
+                wave.addUpdateListener(v -> { t = (float) v.getAnimatedValue(); invalidate(); });
+                wave.start();
+              } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                animate().scaleX(1).scaleY(1).setStartDelay(0).setDuration(450)
+                  .setInterpolator(new OvershootInterpolator(4.5f)).start();
               }
+              return super.onTouchEvent(e);
             }
 
             @Override protected void onDraw(Canvas c) {
-              if (getWidth() == 0 || getHeight() == 0 || tx < 0 || getAlpha() == 0) return;
-              float r = 40 * getResources().getDisplayMetrics().density;
-              vx = (vx + (tx - hx) * .20f) * .70f; hx += vx;
-              vy = (vy + (ty - hy) * .20f) * .70f; hy += vy;
-              ux = (ux + (hx - x2) * .09f) * .74f; x2 += ux;
-              uy = (uy + (hy - y2) * .09f) * .74f; y2 += uy;
-              if (Build.VERSION.SDK_INT < 33) {
-                paint.setStyle(Paint.Style.FILL); paint.setColor(0x33FFFFFF);
-                c.drawCircle(hx, hy, r, paint);
-                paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(3); paint.setColor(0x99FFFFFF);
-                c.drawCircle(hx, hy, r, paint);
-              } else {
-                if (back == null || back.getWidth() != getWidth() || back.getHeight() != getHeight())
-                  back = Bitmap.createBitmap(getWidth(), getHeight(), Bitmap.Config.ARGB_8888);
-                back.eraseColor(0xFFDCEBFA);
-                behind.draw(new Canvas(back));
-                if (shader == null) shader = new RuntimeShader(SRC);
-                shader.setInputShader("bg", new BitmapShader(back, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
-                shader.setFloatUniform("a", hx, hy);
-                shader.setFloatUniform("ra", r, r);
-                shader.setFloatUniform("b", x2, y2);
-                shader.setFloatUniform("rb", r * .65f, r * .65f);
-                shader.setFloatUniform("k", r * .9f);
-                paint.setShader(shader);
-                c.drawRect(0, 0, getWidth(), getHeight(), paint);
+              int w = getWidth(), h = getHeight();
+              if (t < 1) {
+                float round = Math.min(w, h) / 2f, rad = 1 + t * Math.max(w, h);
+                clip.reset();
+                clip.addRoundRect(0, 0, w, h, round, round, Path.Direction.CW);
+                c.save();
+                c.clipPath(clip);
+                int alpha = (int) (150 * (1 - t));
+                paint.setStyle(Paint.Style.FILL);
+                paint.setShader(new RadialGradient(px, py, rad, new int[]{0x00FFFFFF, Color.argb(alpha, 180, 220, 255), 0},
+                  new float[]{.35f, .85f, 1}, Shader.TileMode.CLAMP));
+                c.drawCircle(px, py, rad, paint);
+                paint.setShader(null);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(2 * getResources().getDisplayMetrics().density);
+                paint.setColor(Color.argb(alpha, 255, 255, 255));
+                c.drawCircle(px, py, rad * .75f, paint);
+                c.restore();
               }
-              postInvalidateOnAnimation();
+              super.onDraw(c);
             }
           }
+          EOF
+          mkdir -p app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
+          cat > app/src/main/res/drawable/ic_bg.xml <<'EOF'
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+            <gradient android:angle="270" android:startColor="#48484A" android:endColor="#000000"/>
+          </shape>
+          EOF
+          cat > app/src/main/res/drawable/ic_fg.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+            android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#FF9F0A" android:pathData="M54,24C54,24 32,48 32,62a22,22 0,0 0,44 0C76,48 54,24 54,24z"/>
+            <path android:strokeColor="#99FFFFFF" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M39,60C40,52 45,45 49,40"/>
+            <path android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M45,59L63,59M45,70L63,70"/>
+          </vector>
+          EOF
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+            <background android:drawable="@drawable/ic_bg"/>
+            <foreground android:drawable="@drawable/ic_fg"/>
+          </adaptive-icon>
           EOF
 
       - name: Build APK
